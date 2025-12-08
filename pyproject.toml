@@ -17,7 +17,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-    "anthropic==0.7.7",
+    "anthropic>=0.34.0",
     "attrs==23.1.0",
     "black==23.1.0",
     "google-generativeai==0.1.0",
