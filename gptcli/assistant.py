@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 from attr import dataclass
 import platform
@@ -26,12 +27,27 @@ class AssistantConfig(TypedDict, total=False):
     top_p: float
     thinking_budget: Optional[int]
 
+    # Internal flags to track if CLI explicitly overrode sampling params
+    _temperature_param_override: bool
+    _top_p_param_override: bool
+
 
 CONFIG_DEFAULTS = {
     "model": "gpt-3.5-turbo",
     "temperature": 0.7,
     "top_p": 1.0,
 }
+
+# List of models that require mutually exclusive sampling params (either temperature OR
+# top_p, but not both). Each entry is a regular expression string evaluated against the
+# model name.
+#   r"^some-provider-.*$",
+EXCLUSIVE_SAMPLING_MODELS: List[str] = [r"^claude-haiku-4-5-.*$"]
+
+
+class ModelConfigurationError(Exception):
+    """Error raised if the model conifguration is invalid."""
+
 
 DEFAULT_ASSISTANTS: Dict[str, AssistantConfig] = {
     "dev": {
@@ -125,6 +141,13 @@ class Assistant:
         # Otherwise, use the default value
         return self.config.get(param, CONFIG_DEFAULTS.get(param, None))
 
+    @staticmethod
+    def _requires_exclusive_sampling(model: str) -> bool:
+        for pattern in EXCLUSIVE_SAMPLING_MODELS:
+            if re.search(pattern, model):
+                return True
+        return False
+
     def complete_chat(self, messages, stream: bool = True) -> Iterator[CompletionEvent]:
         model = self._param("model")
         completion_provider = get_completion_provider(
@@ -133,11 +156,32 @@ class Assistant:
             self._param("openai_api_key_override"),
         )
 
-        args = {
-            "model": model,
-            "temperature": float(self._param("temperature")),
-            "top_p": float(self._param("top_p")),
-        }
+        args = {"model": model}
+
+        # Determine sampling parameters honoring exclusive-model rules
+        temperature_val = float(self._param("temperature"))
+        top_p_val = float(self._param("top_p"))
+        _temperature_override = bool(
+            self.config.get("_temperature_param_override", False)
+        )
+        _top_p_override = bool(self.config.get("_top_p_param_override", False))
+
+        if self._requires_exclusive_sampling(model):
+            if _temperature_override and _top_p_override:
+                raise ModelConfigurationError(
+                    f"Model '{model}' accepts either temperature or top_p, not both. Specify only one."
+                )
+            if _temperature_override:
+                args["temperature"] = temperature_val
+            elif _top_p_override:
+                args["top_p"] = top_p_val
+            else:
+                # Neither specified explicitly by the user; prefer temperature by default
+                args["temperature"] = temperature_val
+        else:
+            # Non-exclusive models should include both parameters
+            args["temperature"] = temperature_val
+            args["top_p"] = top_p_val
 
         # Add thinking budget if it's specified and we're using Claude 3.7
         thinking_budget = self.config.get("thinking_budget")
@@ -172,6 +216,10 @@ def init_assistant(
         print(f"Unknown assistant: {name}")
         sys.exit(1)
 
+    # Track which sampling parameters were explicitly provided
+    _temperature_param_override = args.temperature is not None
+    _top_p_param_override = args.top_p is not None
+
     # Override config with command line arguments
     if args.temperature is not None:
         assistant.config["temperature"] = args.temperature
@@ -181,4 +229,7 @@ def init_assistant(
         assistant.config["top_p"] = args.top_p
     if args.thinking_budget is not None:
         assistant.config["thinking_budget"] = args.thinking_budget
+
+    assistant.config["_temperature_param_override"] = _temperature_param_override
+    assistant.config["_top_p_param_override"] = _top_p_param_override
     return assistant
