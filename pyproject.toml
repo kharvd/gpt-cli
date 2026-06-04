@@ -34,6 +34,9 @@ dependencies = [
 llama = [
     "llama-cpp-python==0.2.74",
 ]
+litellm = [
+    "litellm>=1.80.0,<1.87.0",
+]
 
 [project.urls]
 "Homepage" = "https://github.com/kharvd/gpt-cli"
